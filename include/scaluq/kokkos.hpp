@@ -1,17 +1,30 @@
 #pragma once
 
+#include <cstdint>
+
 namespace scaluq {
 void initialize();
 void finalize();
 bool is_initialized();
 bool is_finalized();
 void synchronize();
+
+// Flat Host kernels run serially below this many active state bytes. Zero forces OpenMP.
+std::uint64_t get_host_parallel_threshold_bytes();
+void set_host_parallel_threshold_bytes(std::uint64_t bytes);
 }  // namespace scaluq
 
 #ifdef SCALUQ_USE_NANOBIND
 #include "../python/docstring.hpp"
 namespace scaluq::internal {
 void bind_kokkos_hpp(nb::module_& m) {
+    m.def("get_host_parallel_threshold_bytes",
+          &get_host_parallel_threshold_bytes,
+          "Return the process-wide OpenMP crossover in active state bytes.")
+        .def("set_host_parallel_threshold_bytes",
+             &set_host_parallel_threshold_bytes,
+             nb::arg("bytes"),
+             "Run flat host gate kernels serially below this byte count. Zero forces OpenMP.");
     m.def("initialize",
           &initialize,
           DocString()

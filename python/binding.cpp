@@ -82,6 +82,7 @@ void bind_on_precision(nb::module_& mp,
 
 NB_MODULE(scaluq_core, m) {
     scaluq::internal::bind_kokkos_hpp(m);
+    m.def("_host_concurrency", [] { return Kokkos::DefaultHostExecutionSpace().concurrency(); });
     scaluq::internal::bind_classical_register_hpp(m);
     scaluq::internal::bind_classical_register_batched_hpp(m);
     scaluq::internal::bind_gate_gate_hpp_without_precision_and_space(m);

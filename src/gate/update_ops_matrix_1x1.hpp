@@ -12,9 +12,9 @@ void zero_target_dense_matrix_gate_packet(std::uint64_t control_mask,
     const auto coef = Coef::splat(matrix);
 
     const std::uint64_t flat_span = state.flat_dim() >> std::popcount(control_mask);
-    Kokkos::parallel_for(
+    parallel_for<State::space, complex_lanes * sizeof(Complex<State::prec>)>(
         "zero_target_dense_matrix_gate_packet",
-        Kokkos::RangePolicy<SpaceType<State::space>>(0, flat_span / complex_lanes),
+        flat_span / complex_lanes,
         KOKKOS_LAMBDA(std::uint64_t g) {
             const std::uint64_t compressed_base = g * complex_lanes;
             const std::uint64_t basis =

@@ -177,12 +177,9 @@ void swap_gate_high(std::uint64_t target_mask,
     const std::uint64_t lower_target_mask = target_mask & -target_mask;
     const std::uint64_t upper_target_mask = target_mask ^ lower_target_mask;
     const std::uint64_t skip_mask = target_mask | control_mask;
-    using ExecSpace = SpaceType<State::space>;
     const std::uint64_t flat_span = state.flat_dim() >> std::popcount(skip_mask);
-    Kokkos::parallel_for(
-        "swap_gate_high",
-        Kokkos::RangePolicy<ExecSpace>(0, flat_span / complex_lanes),
-        KOKKOS_LAMBDA(std::uint64_t g) {
+    parallel_for<State::space, 2 * complex_lanes * sizeof(Complex<State::prec>)>(
+        "swap_gate_high", flat_span / complex_lanes, KOKKOS_LAMBDA(std::uint64_t g) {
             const std::uint64_t compressed_base = g * complex_lanes;
             const std::uint64_t basis =
                 insert_zero_at_mask_positions(compressed_base, skip_mask) | control_value_mask;
@@ -256,15 +253,12 @@ void ecr_gate(std::uint64_t physical_target_mask,
 template <UpdatableStateVector State>
 void permutation_gate(const std::vector<std::pair<std::uint64_t, std::uint64_t>>& swap_schedule,
                       State& state) {
-    using ExecSpace = SpaceType<State::space>;
     for (const auto& pair : swap_schedule) {
         const std::uint64_t src = pair.first;
         const std::uint64_t dst = pair.second;
         const std::uint64_t target_mask = (1ULL << src) | (1ULL << dst);
-        Kokkos::parallel_for(
-            "permutation_gate",
-            Kokkos::RangePolicy<ExecSpace>(0, state.flat_dim() >> 2),
-            KOKKOS_LAMBDA(std::uint64_t it) {
+        parallel_for<State::space, 2 * sizeof(Complex<State::prec>)>(
+            "permutation_gate", state.flat_dim() >> 2, KOKKOS_LAMBDA(std::uint64_t it) {
                 const std::uint64_t basis = insert_zero_at_mask_positions(it, target_mask);
                 Kokkos::kokkos_swap(state.at_unsafe(basis | (1ULL << src)),
                                     state.at_unsafe(basis | (1ULL << dst)));
