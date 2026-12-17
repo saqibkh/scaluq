@@ -19,6 +19,8 @@ for _space in _SPACES:
 def _get_module(precision, space):
     if precision is None:
         precision = _DEFAULT_PRECISION
+    if space == "host" and scaluq_core.get_default_execution_space() == "host":
+        space = "default"
     try:
         return _modules[(space, precision)]
     except KeyError:

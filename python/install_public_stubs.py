@@ -136,17 +136,17 @@ def _patch_main_stub(source, default_precision):
     replacements.append(_function_header_replacement(
         lines,
         _method(state_vector, "__init__"),
-        f"def __init__(self, n_qubits: int, precision: str = '{default_precision}', space: str = 'default') -> None:",
+        f"def __init__(self, n_qubits: int, precision: str = '{default_precision}', space: str | None = None) -> None:",
     ))
     replacements.append(_function_header_replacement(
         lines,
         _method(state_vector, "Haar_random_state"),
-        f"def Haar_random_state(n_qubits: int, seed: int | None = None, precision: str = '{default_precision}', space: str = 'default') -> StateVector:",
+        f"def Haar_random_state(n_qubits: int, seed: int | None = None, precision: str = '{default_precision}', space: str | None = None) -> StateVector:",
     ))
     replacements.append(_function_header_replacement(
         lines,
         _method(state_vector, "uninitialized_state"),
-        f"def uninitialized_state(n_qubits: int, precision: str = '{default_precision}', space: str = 'default') -> StateVector:",
+        f"def uninitialized_state(n_qubits: int, precision: str = '{default_precision}', space: str | None = None) -> StateVector:",
     ))
     replacements.append(_function_header_replacement(
         lines,
@@ -158,17 +158,17 @@ def _patch_main_stub(source, default_precision):
     replacements.append(_function_header_replacement(
         lines,
         _method(state_vector_batched, "__init__"),
-        f"def __init__(self, batch_size: int, n_qubits: int, precision: str = '{default_precision}', space: str = 'default') -> None:",
+        f"def __init__(self, batch_size: int, n_qubits: int, precision: str = '{default_precision}', space: str | None = None) -> None:",
     ))
     replacements.append(_function_header_replacement(
         lines,
         _method(state_vector_batched, "Haar_random_state"),
-        f"def Haar_random_state(batch_size: int, n_qubits: int, set_same_state: bool, seed: int | None = None, precision: str = '{default_precision}', space: str = 'default') -> StateVectorBatched:",
+        f"def Haar_random_state(batch_size: int, n_qubits: int, set_same_state: bool, seed: int | None = None, precision: str = '{default_precision}', space: str | None = None) -> StateVectorBatched:",
     ))
     replacements.append(_function_header_replacement(
         lines,
         _method(state_vector_batched, "uninitialized_state"),
-        f"def uninitialized_state(batch_size: int, n_qubits: int, precision: str = '{default_precision}', space: str = 'default') -> StateVectorBatched:",
+        f"def uninitialized_state(batch_size: int, n_qubits: int, precision: str = '{default_precision}', space: str | None = None) -> StateVectorBatched:",
     ))
 
     pauli_operator = _class(tree, "PauliOperator")
@@ -271,19 +271,19 @@ def _patch_main_stub(source, default_precision):
         replacement = _function_header_replacement(
             lines,
             _method(density_matrix, "__init__"),
-            f"def __init__(self, n_qubits: int, precision: str = '{default_precision}', space: str = 'default') -> None:",
+            f"def __init__(self, n_qubits: int, precision: str = '{default_precision}', space: str | None = None) -> None:",
         )
         replacements.append(replacement)
         replacement = _function_header_replacement(
             lines,
             _method(density_matrix, "Haar_random_state"),
-            f"def Haar_random_state(n_qubits: int, seed: int | None = None, precision: str = '{default_precision}', space: str = 'default') -> DensityMatrix:",
+            f"def Haar_random_state(n_qubits: int, seed: int | None = None, precision: str = '{default_precision}', space: str | None = None) -> DensityMatrix:",
         )
         replacements.append(replacement)
         replacement = _function_header_replacement(
             lines,
             _method(density_matrix, "uninitialized_state"),
-            f"def uninitialized_state(n_qubits: int, precision: str = '{default_precision}', space: str = 'default') -> DensityMatrix:",
+            f"def uninitialized_state(n_qubits: int, precision: str = '{default_precision}', space: str | None = None) -> DensityMatrix:",
         )
         replacements.append(replacement)
     except RuntimeError:
@@ -302,6 +302,15 @@ def main(argv=None):
     install_path = Path(argv[5])
 
     public_root = root_stub.read_text() + "\n" + _patch_main_stub(main_stub.read_text(), default_precision)
+    public_root += """
+from contextlib import AbstractContextManager
+from os import PathLike
+
+def space_of(obj: object) -> str: ...
+def set_profile(profile: dict | None) -> bool: ...
+def load_profile(path: str | PathLike[str] | None = None) -> bool: ...
+def use_auto_space() -> AbstractContextManager[None]: ...
+"""
     public_gate = _patch_gate_stub(gate_stub.read_text(), default_precision)
 
     scaluq_path = install_path / "scaluq"
