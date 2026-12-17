@@ -40,6 +40,12 @@ struct SpaceTypeImpl<ExecutionSpace::Default> {
 template <ExecutionSpace Space>
 using SpaceType = typename SpaceTypeImpl<Space>::Type;
 
+inline std::string to_string(ExecutionSpace space) {
+    if (space == ExecutionSpace::HostSerial) return "host_serial";
+    if (space == ExecutionSpace::Default) return "default";
+    return "host";
+}
+
 inline std::string to_string(Precision prec) {
     if (prec == Precision::F16) return "f16";
     if (prec == Precision::F32) return "f32";

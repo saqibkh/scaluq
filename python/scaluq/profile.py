@@ -11,7 +11,9 @@ from time import perf_counter_ns
 
 import scaluq as sq
 
-from ._profile import _KINDS, _cache_path, _environment, _state_bytes
+from .scaluq_core import _profile_cache_path, _profile_environment, _state_bytes
+
+_KINDS = ("StateVector", "StateVectorBatched", "DensityMatrix")
 
 
 def _crossover(points):
@@ -202,9 +204,11 @@ def main(argv=None):
     )
     parser.add_argument("--samples", type=int, default=9)
     parser.add_argument("--target-ms", type=int, default=25)
-    parser.add_argument("--output", type=Path, default=_cache_path())
+    parser.add_argument("--output", type=Path, default=_profile_cache_path())
     parser.add_argument("--plot", type=Path, help="Optional plot filename (requires matplotlib)")
     args = parser.parse_args(argv)
+    if args.output == Path():
+        parser.error("No cache directory available, specify --output PATH")
     if not 2 <= args.min_nqubits <= args.max_nqubits < 64:
         parser.error("Require 2 <= min-nqubits <= max-nqubits < 64")
     if args.samples < 7 or args.samples % 2 == 0:
@@ -218,7 +222,10 @@ def main(argv=None):
         batch = args.batch_size if kind == "StateVectorBatched" else 1
         for precision in dict.fromkeys(args.precision):
             for n in range(args.min_nqubits, args.max_nqubits + 1):
-                size = _state_bytes(kind, precision, n, batch)
+                try:
+                    size = _state_bytes(kind, precision, n, batch)
+                except OverflowError:
+                    break
                 if size > args.max_state_mib << 20:
                     print(f"Skipping {kind} {precision} from {n} qubits (state size limit)")
                     break
@@ -233,7 +240,7 @@ def main(argv=None):
     settings["circuit"] = "RX(0.37), RZ(0.21), Ecr to next qubit in ring"
     profile = dict(
         schema_version=1,
-        environment=_environment(),
+        environment=_profile_environment(),
         **_fit(timings),
         measurement=settings,
         timings=timings,

@@ -1,9 +1,14 @@
 #pragma once
 
 #include <cstdint>
+#include <filesystem>
 
 namespace scaluq {
+// Discover SCALUQ_PROFILE or the user cache on first initialization.
 void initialize();
+// Activate a validated profile, also when Kokkos is already running.
+// Initialize before starting concurrent work. Existing states keep their space.
+void initialize(const std::filesystem::path& profile_path);
 void finalize();
 bool is_initialized();
 bool is_finalized();
@@ -26,13 +31,12 @@ void bind_kokkos_hpp(nb::module_& m) {
              nb::arg("bytes"),
              "Run flat host gate kernels serially below this byte count. Zero forces OpenMP.");
     m.def("initialize",
-          &initialize,
-          DocString()
-              .desc("Initialize the Kokkos execution environment.")
-              .note("This is automatically called when the program starts. You do not have to call "
-                    "this manually unless you have called `finalize` before.")
-              .build_as_google_style()
-              .c_str())
+          nb::overload_cast<>(&initialize),
+          "Initialize Scaluq and discover a profile. Called automatically on import.")
+        .def("initialize",
+             nb::overload_cast<const std::filesystem::path&>(&initialize),
+             nb::arg("profile_path"),
+             "Activate a profile for this session. Invalid profiles raise ValueError.")
         .def(
             "finalize",
             &finalize,

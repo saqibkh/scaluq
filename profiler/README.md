@@ -9,7 +9,9 @@ export OMP_NUM_THREADS=8 OMP_PROC_BIND=close OMP_PLACES=cores OMP_DYNAMIC=false
 python -m scaluq.profile --precision f64 --min-nqubits 4 --max-nqubits 20
 ```
 
-The command replaces `~/.cache/scaluq/profile.json` atomically. Use `--output PATH`
+The command replaces the cache file atomically. The default is
+`$XDG_CACHE_HOME/scaluq/profile.json` or `~/.cache/scaluq/profile.json` on Unix
+and `%LOCALAPPDATA%\scaluq\profile.json` on Windows. Use `--output PATH`
 to keep different configurations. For multiple workloads in one profile, pass
 `--kind StateVector StateVectorBatched DensityMatrix --batch-size 8` and one or
 more compiled precisions after `--precision`. The default is a single StateVector
@@ -20,31 +22,59 @@ and runtime selection need only Scaluq and the Python standard library.
 
 ## Use a profile
 
-```python
-import scaluq as sq
+Scaluq reads `SCALUQ_PROFILE` at initialization, or checks the cache when that
+variable is unset. A missing cache is normal. If a discovered file cannot be used,
+Scaluq prints one diagnostic and keeps the defaults. Profiles must match the
+schema, backend, effective Kokkos host thread count and Scaluq build version.
 
-state = sq.StateVector(14, space="auto")
-partner = sq.StateVector(14, space=sq.space_of(state))
-with sq.use_auto_space():
-    random_state = sq.StateVector.Haar_random_state(14, seed=7)
-    pinned = sq.StateVector(14, space="default")
+### C++
+
+```cpp
+#include <scaluq/all.hpp>
+#include <type_traits>
+
+int main() {
+    using namespace scaluq;
+    initialize();  // Or initialize("profile.json") for a specific file.
+    with_auto_state<Precision::F64>(14, [](auto& state) {
+        using State = std::remove_cvref_t<decltype(state)>;
+        ComplexMatrix x(2, 2);
+        x << 0, 1, 1, 0;
+        auto x_gate = gate::DenseMatrix<State::prec, State::space>({0}, x);
+        x_gate->update_quantum_state(state);
+    });
+    finalize();
+}
 ```
 
-Automatic selection happens once at construction, including for batched states,
-density matrices and uninitialized states. Pass `space=sq.space_of(state)` and the
-same precision to `sq.gate.DenseMatrix` or `sq.gate.SparseMatrix`. On CPU builds
-`host` aliases `default` and `space_of` returns the canonical name `default`.
-Explicit spaces always win. The context changes only the default for new states
-in the current Python context.
+Use `with_auto_state_batched<Prec>(batch_size, n_qubits, fn)` or
+`with_auto_density_matrix<Prec>(n_qubits, fn)` for the other state types.
+Each helper constructs a state in the selected space and destroys it when the
+callback returns. Return a value with the same type for every space or return
+`void`. The callback receives a reference, so strip the reference to access the
+state type's compile-time constants.
 
-The first automatic request or `sq.load_profile()` reads `SCALUQ_PROFILE` if set,
-otherwise the user cache. Call `sq.load_profile(path)` for a specific file or
-`sq.set_profile(data)` for a decoded dictionary. Both return whether the profile
-was accepted. Missing or malformed discovered files and schema, backend, Kokkos
-host thread count or Scaluq version mismatches warn and select `default`.
-Explicit file and format errors raise exceptions. Use `sq.set_profile(None)` to
-restore the previous threshold and re-enable discovery. Profiles and the host
-threshold are process-wide. Load or replace them before starting concurrent work.
+### Python
+
+```python
+import scaluq as sq  # Initializes Scaluq and discovers the profile.
+
+state = sq.StateVector(14, space="auto")
+partner = sq.StateVector(14, precision=state.prec, space=state.space)
+random_state = sq.StateVector.Haar_random_state(14, seed=7, space="auto")
+```
+
+Use `sq.initialize("profile.json")` after import to select a specific profile.
+Explicit paths raise `RuntimeError` for unreadable files and `ValueError` for
+malformed or incompatible profiles. The corresponding C++ exceptions are
+`std::runtime_error` and `std::invalid_argument`. A failed replacement leaves
+the previous settings in effect. Apply profiles before starting concurrent work.
+Finalization clears the profile and restores the initial threshold.
+
+Automatic placement applies at construction, including batched states, density
+matrices and uninitialized states. Omitted spaces and missing rules select
+`default`. On CPU builds `host` aliases `default`. Use `precision=state.prec`
+and `space=state.space` for matching dense and sparse matrix gates.
 
 ## Interpret the results
 

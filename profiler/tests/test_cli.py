@@ -74,10 +74,16 @@ def test_interleaving_and_restore(monkeypatch):
     assert sq.get_host_parallel_threshold_bytes() == previous
 
 
-def test_run_benchmark(tmp_path):
+@pytest.mark.parametrize("mode", ["warm", "cold"])
+def test_run_benchmark(tmp_path, mode, monkeypatch):
+    monkeypatch.delenv("SCALUQ_HOST_PARALLEL_THRESHOLD", raising=False)
     path = tmp_path / "profile.json"
     profile.main(
         [
+            "--cache-mode",
+            mode,
+            "--scratch-mib",
+            "1",
             "--kind",
             "StateVector",
             "StateVectorBatched",
@@ -98,8 +104,13 @@ def test_run_benchmark(tmp_path):
     assert result["schema_version"] == 1
     assert len(result["timings"]) == 3
     assert len(result["timings"][0]["times"]["host_serial"]["samples_ns"]) == 7
+    assert result["measurement"]["cache_mode"] == mode
+    previous = sq.get_host_parallel_threshold_bytes()
     try:
-        assert sq.load_profile(path)
+        sq.initialize(str(path))
         assert sq.get_host_parallel_threshold_bytes() == result["host_parallel_threshold_bytes"]
     finally:
-        sq.set_profile(None)
+        path.write_text(
+            json.dumps(dict(result, thresholds={}, host_parallel_threshold_bytes=previous))
+        )
+        sq.initialize(path)

@@ -24,6 +24,8 @@ private:
     friend class DensityMatrix;
 
 public:
+    static constexpr Precision prec = Prec;
+    static constexpr ExecutionSpace space = Space;
     static constexpr std::uint64_t UNMEASURED = 2;
     RawView _raw;
     DensityMatrix() = default;
@@ -125,6 +127,8 @@ void bind_state_density_matrix_hpp(nb::module_& m) {
                   "the state is $\\sum_{i,j} a_{ij} \\ket{i}\\bra{j}$.")
             .build_as_google_style()
             .c_str())
+        .def_prop_ro("prec", [](const DensityMatrix<Prec, Space>&) { return to_string(Prec); })
+        .def_prop_ro("space", [](const DensityMatrix<Prec, Space>&) { return to_string(Space); })
         .def(nb::init<std::uint64_t>(),
              "n_qubits"_a,
              DocString()

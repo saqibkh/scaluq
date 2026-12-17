@@ -1,26 +1,44 @@
 import json
+import subprocess
+import sys
 
 import pytest
 import scaluq as sq
-from scaluq import _profile as policy
+from scaluq import profile as policy
 
 
 @pytest.fixture
-def profile(monkeypatch):
+def profile(tmp_path, monkeypatch):
     monkeypatch.delenv("SCALUQ_HOST_PARALLEL_THRESHOLD", raising=False)
-    sq.set_profile(None)
     previous = sq.get_host_parallel_threshold_bytes()
-    yield {
+    env = policy._profile_environment()
+    data = {
         "schema_version": 1,
-        "environment": policy._environment(),
+        "environment": env,
         "host_parallel_threshold_bytes": 73,
         "thresholds": {
             kind: {sq._DEFAULT_PRECISION: [{"min_bytes": 0, "space": "host_serial"}]}
             for kind in policy._KINDS
         },
     }
-    sq.set_profile(None)
-    sq.set_host_parallel_threshold_bytes(previous)
+    yield data
+    monkeypatch.delenv("SCALUQ_HOST_PARALLEL_THRESHOLD", raising=False)
+    activate(
+        tmp_path,
+        dict(
+            data,
+            thresholds={},
+            environment=policy._profile_environment(),
+            schema_version=1,
+            host_parallel_threshold_bytes=previous,
+        ),
+    )
+
+
+def activate(tmp_path, profile):
+    path = tmp_path / "explicit.json"
+    path.write_text(json.dumps(profile))
+    sq.initialize(path)
 
 
 @pytest.mark.parametrize(
@@ -31,8 +49,8 @@ def profile(monkeypatch):
         (sq.DensityMatrix, (2,)),
     ],
 )
-def test_factories(profile, factory, shape):
-    assert sq.set_profile(profile)
+def test_factories(tmp_path, profile, factory, shape):
+    activate(tmp_path, profile)
     assert sq.get_host_parallel_threshold_bytes() == 73
     kwargs = {"set_same_state": False} if len(shape) == 2 else {}
     for state in (
@@ -40,63 +58,49 @@ def test_factories(profile, factory, shape):
         factory.uninitialized_state(*shape, space="auto"),
         factory.Haar_random_state(*shape, seed=42, space="auto", **kwargs),
     ):
-        assert sq.space_of(state) == "host_serial"
-        assert type(factory(*shape, space=sq.space_of(state))) is type(state)
-    with sq.use_auto_space():
-        with sq.use_auto_space():
-            assert sq.space_of(factory(*shape)) == "host_serial"
-        assert sq.space_of(factory(*shape, space="default")) == "default"
-        assert sq.space_of(factory(*shape)) == "host_serial"
-    assert sq.space_of(factory(*shape)) == "default"
+        assert state.space == "host_serial"
+        assert state.prec == sq._DEFAULT_PRECISION
+        assert type(factory(*shape, precision=state.prec, space=state.space)) is type(state)
+        with pytest.raises(AttributeError):
+            state.space = "default"
+        with pytest.raises(AttributeError):
+            state.prec = "f32"
+    assert factory(*shape).space == "default"
 
 
-def test_context_exit_restores_default(profile):
-    sq.set_profile(profile)
+def test_bad_replacement_keeps_current_profile(tmp_path, profile):
+    activate(tmp_path, profile)
     with pytest.raises(RuntimeError):
-        with sq.use_auto_space():
-            raise RuntimeError("cancelled")
-    assert sq.space_of(sq.StateVector(2)) == "default"
-
-
-def test_bad_replacement_keeps_current_profile(profile):
-    sq.set_profile(profile)
+        sq.initialize(tmp_path / "missing.json")
     with pytest.raises(ValueError):
-        sq.set_profile(dict(profile, thresholds={"unknown": {}}))
+        activate(tmp_path, dict(profile, thresholds={"unknown": {}}))
     assert sq.get_host_parallel_threshold_bytes() == 73
-    assert sq.space_of(sq.StateVector(2, space="auto")) == "host_serial"
+    assert sq.StateVector(2, space="auto").space == "host_serial"
 
 
-def test_byte_boundary(profile):
+def test_byte_boundary(tmp_path, profile):
     prec = sq._DEFAULT_PRECISION
-    size = policy._COMPLEX_BYTES[prec] * 16
+    size = {"f64": 16, "f32": 8, "f16": 4, "bf16": 4}[prec] * 16
     for steps in profile["thresholds"].values():
         steps[prec].append({"min_bytes": size, "space": "default"})
-    sq.set_profile(profile)
-    profile["thresholds"].clear()
-    with sq.use_auto_space():
-        assert sq.space_of(sq.StateVector(3)) == "host_serial"
-        assert sq.space_of(sq.StateVector(4)) == "default"
-        assert sq.space_of(sq.DensityMatrix(2)) == "default"
-        assert sq.space_of(sq.StateVectorBatched(3, 2)) == "host_serial"
-        assert sq.space_of(sq.StateVectorBatched(4, 2)) == "default"
-    with pytest.raises(TypeError):
-        sq.space_of(object())
+    activate(tmp_path, profile)
+    assert sq.StateVector(3, space="auto").space == "host_serial"
+    assert sq.StateVector(4, space="auto").space == "default"
+    assert sq.DensityMatrix(2, space="auto").space == "default"
+    assert sq.StateVectorBatched(3, 2, space="auto").space == "host_serial"
+    assert sq.StateVectorBatched(4, 2, space="auto").space == "default"
 
 
 @pytest.mark.parametrize(
     "key", ["schema_version", "default_backend", "omp_threads", "scaluq_version"]
 )
-def test_mismatch_restores_threshold(profile, key):
-    previous = sq.get_host_parallel_threshold_bytes()
-    sq.set_profile(profile)
+def test_mismatch(tmp_path, profile, key):
     if key == "schema_version":
         profile[key] = 99
     else:
         profile["environment"][key] = "other"
-    with pytest.warns(RuntimeWarning, match=key):
-        assert not sq.set_profile(profile)
-    assert sq.space_of(sq.StateVector(1, space="auto")) == "default"
-    assert sq.get_host_parallel_threshold_bytes() == previous
+    with pytest.raises(ValueError, match=key):
+        activate(tmp_path, profile)
 
 
 @pytest.mark.parametrize(
@@ -111,50 +115,70 @@ def test_mismatch_restores_threshold(profile, key):
         [{"min_bytes": 0, "space": "host"}, {"min_bytes": 0, "space": "default"}],
     ],
 )
-def test_invalid_rules(profile, steps):
+def test_invalid_rules(tmp_path, profile, steps):
     profile["thresholds"]["StateVector"]["f64"] = steps
     with pytest.raises(ValueError):
-        sq.set_profile(profile)
+        activate(tmp_path, profile)
 
 
 @pytest.mark.parametrize("value", [-1, 1.5, 2**64, False, None])
-def test_invalid_bytes(profile, value):
+def test_invalid_bytes(tmp_path, profile, value):
     profile["host_parallel_threshold_bytes"] = value
     with pytest.raises(ValueError):
-        sq.set_profile(profile)
+        activate(tmp_path, profile)
 
 
 def test_discovery(profile, tmp_path, monkeypatch):
-    cache = tmp_path / "profile.json"
-    override = tmp_path / "other.json"
-    monkeypatch.setattr(policy, "_cache_path", lambda: cache)
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
     monkeypatch.delenv("SCALUQ_PROFILE", raising=False)
-    with pytest.warns(RuntimeWarning, match="Cannot load"):
-        assert sq.space_of(sq.StateVector(1, space="auto")) == "default"
+    cache = tmp_path / "scaluq" / "profile.json"
+    cache.parent.mkdir()
+    override = tmp_path / "other.json"
+
+    def start():
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "import scaluq as s; s.initialize(); "
+                "print(s.get_host_parallel_threshold_bytes(), s.StateVector(1, space='auto').space)",
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return result.stdout.strip(), result.stderr.count("ignoring profile")
+
+    assert start() == ("65536 default", 0)
     cache.write_text(json.dumps(profile))
-    assert sq.load_profile()
-    assert sq.get_host_parallel_threshold_bytes() == 73
+    assert start() == ("73 host_serial", 0)
+    cache.write_text(json.dumps(dict(profile, schema_version=2)))
+    assert start() == ("65536 default", 1)
     override.write_text(json.dumps(dict(profile, host_parallel_threshold_bytes=99)))
     monkeypatch.setenv("SCALUQ_PROFILE", str(override))
-    sq.set_profile(None)
-    assert sq.space_of(sq.StateVector(1, space="auto")) == "host_serial"
-    assert sq.get_host_parallel_threshold_bytes() == 99
-    assert sq.load_profile(cache)
-    assert sq.get_host_parallel_threshold_bytes() == 73
+    assert start() == ("99 host_serial", 0)
     override.write_text("{")
+    assert start() == ("65536 default", 1)
     with pytest.raises(ValueError):
-        sq.load_profile(override)
-    with pytest.warns(RuntimeWarning, match="Cannot load"):
-        assert not sq.load_profile()
+        sq.initialize(str(override))
+    monkeypatch.setenv("NB_STUBGEN", "1")
+    result = subprocess.run(
+        [sys.executable, "-c", "import scaluq as s; assert not s.is_initialized()"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "ignoring profile" not in result.stderr
 
 
-def test_space_specific_gate(profile):
+def test_space_specific_gate(tmp_path, profile):
     import numpy as np
 
-    sq.set_profile(profile)
+    activate(tmp_path, profile)
     state = sq.StateVector(3, space="auto")
     matrix = np.array([[0, 1], [1, 0]], dtype=complex)
-    gate = sq.gate.DenseMatrix([1], matrix, space=sq.space_of(state))
+    gate = sq.gate.DenseMatrix([1], matrix, precision=state.prec, space=state.space)
     gate.update_quantum_state(state)
     assert state.get_amplitude_at(2) == 1
 
@@ -166,13 +190,10 @@ def test_host_controlled_gate(profile, threshold):
     sq.gate.X(1).update_quantum_state(state)
     sq.gate.CX(1, 4).update_quantum_state(state)
     assert state.get_amplitude_at(18) == 1
-    assert sq.space_of(state) == (
-        "default" if sq.get_default_execution_space() == "host" else "host"
-    )
+    assert state.space == ("default" if sq.get_default_execution_space() == "host" else "host")
 
 
-def test_threshold_env_override(profile, monkeypatch):
-    previous = sq.get_host_parallel_threshold_bytes()
-    monkeypatch.setenv("SCALUQ_HOST_PARALLEL_THRESHOLD", str(previous))
-    sq.set_profile(profile)
-    assert sq.get_host_parallel_threshold_bytes() == previous
+def test_threshold_env_override(tmp_path, profile, monkeypatch):
+    monkeypatch.setenv("SCALUQ_HOST_PARALLEL_THRESHOLD", "42")
+    activate(tmp_path, profile)
+    assert sq.get_host_parallel_threshold_bytes() == 42

@@ -185,6 +185,9 @@ void bind_state_state_vector_batched_hpp(nb::module_& m) {
             .build_as_google_style()
             .c_str())
         // Constructor: batch size and number of qubits
+        .def_prop_ro("prec", [](const StateVectorBatched<Prec, Space>&) { return to_string(Prec); })
+        .def_prop_ro("space",
+                     [](const StateVectorBatched<Prec, Space>&) { return to_string(Space); })
         .def(nb::init<std::uint64_t, std::uint64_t>(),
              "batch_size"_a,
              "n_qubits"_a,
@@ -284,7 +287,10 @@ void bind_state_state_vector_batched_hpp(nb::module_& m) {
         // State initialization methods
         .def("set_zero_state",
              &StateVectorBatched<Prec, Space>::set_zero_state,
-             DocString().desc("Initialize all states to ``|0...0⟩``.").build_as_google_style().c_str())
+             DocString()
+                 .desc("Initialize all states to ``|0...0⟩``.")
+                 .build_as_google_style()
+                 .c_str())
         .def("set_computational_basis",
              &StateVectorBatched<Prec, Space>::set_computational_basis,
              "basis"_a,
@@ -503,14 +509,13 @@ void bind_state_state_vector_batched_hpp(nb::module_& m) {
                  .ret(":class:`~scaluq.StateVectorBatched`", "Copied batched state vector.")
                  .build_as_google_style()
                  .c_str())
-        .def(
-            "copy_to_host_space",
-            &StateVectorBatched<Prec, Space>::copy_to_host_space,
-            DocString()
-                .desc("Return a deep copy in the host execution space.")
-                .ret(":class:`~scaluq.StateVectorBatched`", "Copied batched state vector.")
-                .build_as_google_style()
-                .c_str())
+        .def("copy_to_host_space",
+             &StateVectorBatched<Prec, Space>::copy_to_host_space,
+             DocString()
+                 .desc("Return a deep copy in the host execution space.")
+                 .ret(":class:`~scaluq.StateVectorBatched`", "Copied batched state vector.")
+                 .build_as_google_style()
+                 .c_str())
         .def("to_string",
              &StateVectorBatched<Prec, Space>::to_string,
              DocString()

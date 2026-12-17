@@ -160,6 +160,8 @@ void bind_state_state_vector_hpp(nb::module_& m) {
                                  "<BLANKLINE>"}))
             .build_as_google_style()
             .c_str())
+        .def_prop_ro("prec", [](const StateVector<Prec, Space>&) { return to_string(Prec); })
+        .def_prop_ro("space", [](const StateVector<Prec, Space>&) { return to_string(Space); })
         .def(nb::init<std::uint64_t>(),
              "n_qubits"_a,
              DocString()

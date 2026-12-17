@@ -9,6 +9,7 @@ using std::fill_n;
 #include <nanobind/operators.h>
 #include <nanobind/stl/array.h>
 #include <nanobind/stl/complex.h>
+#include <nanobind/stl/filesystem.h>
 #include <nanobind/stl/function.h>
 #include <nanobind/stl/map.h>
 #include <nanobind/stl/optional.h>
@@ -29,6 +30,8 @@ using namespace nb::literals;
 #define SCALUQ_USE_NANOBIND
 
 #include <scaluq/all.hpp>
+
+#include "../src/base/profile.hpp"
 
 using namespace scaluq;
 using namespace std::string_literals;
@@ -82,7 +85,29 @@ void bind_on_precision(nb::module_& mp,
 
 NB_MODULE(scaluq_core, m) {
     scaluq::internal::bind_kokkos_hpp(m);
-    m.def("_host_concurrency", [] { return Kokkos::DefaultHostExecutionSpace().concurrency(); });
+    m.def("_profile_cache_path", &scaluq::internal::profile_cache_path);
+    m.def("_profile_environment", [] {
+        nb::dict result;
+        const auto env = scaluq::internal::profile_environment();
+        for (const auto& [key, value] : env.items()) {
+            if (value.is_null())
+                result[key.c_str()] = nb::none();
+            else if (value.is_number_integer())
+                result[key.c_str()] = value.get<int>();
+            else
+                result[key.c_str()] = value.get<std::string>();
+        }
+        return result;
+    });
+    m.def("_state_bytes", &scaluq::internal::state_bytes);
+    m.def("_recommend_execution_space",
+          [](const std::string& kind,
+             const std::string& precision,
+             std::uint64_t n_qubits,
+             std::uint64_t batch_size) {
+              return scaluq::internal::to_string(scaluq::internal::recommend_execution_space(
+                  kind, precision, n_qubits, batch_size));
+          });
     scaluq::internal::bind_classical_register_hpp(m);
     scaluq::internal::bind_classical_register_batched_hpp(m);
     scaluq::internal::bind_gate_gate_hpp_without_precision_and_space(m);
@@ -167,25 +192,14 @@ NB_MODULE(scaluq_core, m) {
     }
 #endif
 
-    m.def(
-        "get_default_execution_space",
-        []() -> std::string {
-#if defined(SCALUQ_USE_CUDA)
-            return "cuda";
-#elif defined(SCALUQ_USE_HIP)
-            return "hip";
-#elif defined(SCALUQ_USE_SYCL)
-            return "sycl";
-#else
-            return "host";
-#endif
-        },
-        DocString()
-            .desc("Get the default execution space.")
-            .ret("str", "the default execution space, one of `cuda`, `hip`, `sycl` or `host`")
-            .ex(DocString::Code{">>> get_default_execution_space() # doctest: +SKIP", "'cuda'"})
-            .build_as_google_style()
-            .c_str());
+    m.def("get_default_execution_space",
+          &scaluq::internal::default_backend,
+          DocString()
+              .desc("Get the default execution space.")
+              .ret("str", "the default execution space, one of `cuda`, `hip`, `sycl` or `host`")
+              .ex(DocString::Code{">>> get_default_execution_space() # doctest: +SKIP", "'cuda'"})
+              .build_as_google_style()
+              .c_str());
 
     m.def(
         "get_available_execution_spaces",
