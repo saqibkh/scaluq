@@ -1,10 +1,7 @@
-from scaluq import StateVector
-import profiler
+import scaluq as sq
 
-nqubits = 14
-prec = "f64"
-
-profile = profiler.Profile()
-space = profile.get_fast_space(nqubits, prec)
-
-state = StateVector(n_qubits=nqubits, precision=prec, space=space)
+sq.load_profile()
+with sq.use_auto_space():
+    state = sq.StateVector(14)
+    partner = sq.StateVector(14, space=sq.space_of(state))
+print(sq.space_of(state))

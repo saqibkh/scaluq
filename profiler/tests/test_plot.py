@@ -1,4 +1,7 @@
 import pytest
+
+pytest.importorskip("matplotlib")
+
 from ..plot import plot_heatmap, plot_graph
 
 
