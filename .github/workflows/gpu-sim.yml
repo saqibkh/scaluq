@@ -44,7 +44,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up the simulated GPU and ROCm
-        uses: pantheongpu/setup-pantheonsim@656f502ef4782d94d34d8ddd368e333960609639 # v0.1.8
+        uses: pantheongpu/pantheonsim@a6ca067dc9c08db7cd632e82468ce94fe0680664
         with:
           gpu: amd/mi300x
           cuda-toolkit: none
