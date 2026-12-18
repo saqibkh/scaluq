@@ -35,7 +35,8 @@ TEST_F(ParallelFor, HostBoundary) {
     const auto workers = Kokkos::DefaultHostExecutionSpace().concurrency();
     const std::uint64_t count = 3 * workers + 1;
     set_host_parallel_threshold_bytes(8 * count + 1);
-    EXPECT_EQ(get_host_parallel_threshold_bytes(), 8 * count + 1);
+    EXPECT_EQ(get_profile_info().threshold_source, "manual");
+    EXPECT_EQ(get_profile_info().host_parallel_threshold_bytes, 8 * count + 1);
     EXPECT_FALSE(check_range<ExecutionSpace::Host>(count));
     set_host_parallel_threshold_bytes(8 * count);
     EXPECT_EQ(check_range<ExecutionSpace::Host>(count), workers > 1);
@@ -43,6 +44,9 @@ TEST_F(ParallelFor, HostBoundary) {
     EXPECT_EQ(check_range<ExecutionSpace::Host>(count), workers > 1);
     EXPECT_FALSE(check_range<ExecutionSpace::HostSerial>(count));
     EXPECT_FALSE(check_range<ExecutionSpace::Host>(0));
+    if (workers > 2) {
+        EXPECT_TRUE(check_range<ExecutionSpace::Host>(workers - 1));
+    }
     EXPECT_FALSE(check_range<ExecutionSpace::Host>(1));
 }
 }  // namespace

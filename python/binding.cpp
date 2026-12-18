@@ -86,28 +86,6 @@ void bind_on_precision(nb::module_& mp,
 NB_MODULE(scaluq_core, m) {
     scaluq::internal::bind_kokkos_hpp(m);
     m.def("_profile_cache_path", &scaluq::internal::profile_cache_path);
-    m.def("_profile_environment", [] {
-        nb::dict result;
-        const auto env = scaluq::internal::profile_environment();
-        for (const auto& [key, value] : env.items()) {
-            if (value.is_null())
-                result[key.c_str()] = nb::none();
-            else if (value.is_number_integer())
-                result[key.c_str()] = value.get<int>();
-            else
-                result[key.c_str()] = value.get<std::string>();
-        }
-        return result;
-    });
-    m.def("_state_bytes", &scaluq::internal::state_bytes);
-    m.def("_recommend_execution_space",
-          [](const std::string& kind,
-             const std::string& precision,
-             std::uint64_t n_qubits,
-             std::uint64_t batch_size) {
-              return scaluq::internal::to_string(scaluq::internal::recommend_execution_space(
-                  kind, precision, n_qubits, batch_size));
-          });
     scaluq::internal::bind_classical_register_hpp(m);
     scaluq::internal::bind_classical_register_batched_hpp(m);
     scaluq::internal::bind_gate_gate_hpp_without_precision_and_space(m);

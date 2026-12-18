@@ -1,8 +1,9 @@
-import numpy as np
 import scaluq as sq
 
-state = sq.StateVector(14, space="auto")
-matrix = np.array([[0, 1], [1, 0]], dtype=complex)
-gate = sq.gate.DenseMatrix([0], matrix, precision=state.prec, space=state.space)
-gate.update_quantum_state(state)
-print(state.prec, state.space, state.get_amplitude_at(1))
+info = sq.get_profile_info()
+print(f"Using {info['host_parallel_threshold_bytes']} bytes ({info['threshold_source']})")
+
+space = "default" if info["default_backend"] == "host" else "host"
+state = sq.StateVector(14, space=space)
+sq.gate.X(0).update_quantum_state(state)
+print(state.get_amplitude_at(1))

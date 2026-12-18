@@ -14,26 +14,18 @@ def test_monotonic_fit():
     assert profile._crossover([(8, 11, 10)]) == 0
 
 
-def test_two_crossovers():
+def test_fit_pools_duplicate_sizes():
     rows = [
         dict(
-            kind="StateVector",
-            precision="f64",
             bytes=size,
             times={
                 "host": {"median_ns": 10},
                 "host_fallback": {"median_ns": serial},
-                "default": {"median_ns": device},
             },
         )
-        for size, serial, device in [(16, 3, 7), (32, 14, 13), (64, 20, 5)]
+        for size, serial in [(16, 3), (32, 14), (32, 1), (32, 15), (64, 20)]
     ]
-    fit = profile._fit(rows)
-    assert fit["host_parallel_threshold_bytes"] == 32
-    assert fit["thresholds"]["StateVector"]["f64"] == [
-        {"min_bytes": 0, "space": "host"},
-        {"min_bytes": 64, "space": "default"},
-    ]
+    assert profile._fit(rows) == 32
 
 
 def test_calibration(monkeypatch):
@@ -65,9 +57,15 @@ def test_interleaving_and_restore(monkeypatch):
     previous = sq.get_host_parallel_threshold_bytes()
     events = []
     monkeypatch.setattr(profile, "_calibrate", lambda measure, target: 3)
-    monkeypatch.setattr(profile, "_sample", lambda name, n, scratch: events.append(name) or n)
-    stats = profile._measure({"host": "a", "host_fallback": "b"}, 3, 1000, None)
-    assert events == list("ab" "ab" "ba" "ab")
+
+    def sample(run, n, scratch):
+        events.append(sq.get_host_parallel_threshold_bytes())
+        return n
+
+    monkeypatch.setattr(profile, "_sample", sample)
+    stats = profile._measure(Mock(), 3, 1000, None)
+    serial = 2**64 - 1
+    assert events == [serial, 0, serial, 0, 0, serial, serial, 0]
     assert stats["host"]["niter"] == 3
     assert stats["host"]["median_ns"] == 1
     assert stats["host"]["relative_iqr"] == 0
@@ -87,7 +85,6 @@ def test_run_benchmark(tmp_path, mode, monkeypatch):
             "--kind",
             "StateVector",
             "StateVectorBatched",
-            "DensityMatrix",
             "--min-nqubits",
             "2",
             "--max-nqubits",
@@ -102,15 +99,70 @@ def test_run_benchmark(tmp_path, mode, monkeypatch):
     )
     result = json.loads(path.read_text())
     assert result["schema_version"] == 1
-    assert len(result["timings"]) == 3
-    assert len(result["timings"][0]["times"]["host_serial"]["samples_ns"]) == 7
+    assert len(result["timings"]) == 2
+    assert "thresholds" not in result
+    for row in result["timings"]:
+        assert set(row["times"]) == {"host_fallback", "host"}
+        for timing in row["times"].values():
+            assert len(timing["samples_ns"]) == 7
+            assert timing["q1_ns"] <= timing["median_ns"] <= timing["q3_ns"]
+    assert result["timings"][1]["bytes"] == 8 * result["timings"][0]["bytes"]
     assert result["measurement"]["cache_mode"] == mode
-    previous = sq.get_host_parallel_threshold_bytes()
     try:
-        sq.initialize(str(path))
+        sq.load_profile(path)
         assert sq.get_host_parallel_threshold_bytes() == result["host_parallel_threshold_bytes"]
     finally:
-        path.write_text(
-            json.dumps(dict(result, thresholds={}, host_parallel_threshold_bytes=previous))
-        )
-        sq.initialize(path)
+        sq.reset_profile()
+
+
+def test_show_and_clear(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    cache = profile._profile_cache_path()
+    cache.parent.mkdir(parents=True)
+    other = cache.with_name("other-omp3.json")
+    explicit = tmp_path / "explicit.json"
+    for path in (cache, other, explicit):
+        path.write_text("keep")
+    monkeypatch.setenv("SCALUQ_PROFILE", str(explicit))
+    monkeypatch.setattr(profile, "_benchmark", Mock(side_effect=AssertionError))
+    profile.main(["--show"])
+    output = capsys.readouterr().out
+    assert str(cache) in output
+    info = sq.get_profile_info()
+    assert f"Profile source: {info['source']}" in output
+    assert f"Threshold source: {info['threshold_source']}" in output
+    assert f"{info['host_parallel_threshold_bytes']} bytes" in output
+    assert cache.read_text() == "keep"
+
+    profile.main(["--clear"])
+    profile.main(["--clear"])
+    assert not cache.exists()
+    assert other.read_text() == explicit.read_text() == "keep"
+
+
+def test_atomic_cache_update(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    cache = profile._profile_cache_path()
+    cache.parent.mkdir(parents=True)
+    cache.write_text("old")
+    times = {"host_fallback": {"median_ns": 2}, "host": {"median_ns": 1}}
+    monkeypatch.setattr(profile, "_benchmark", Mock(return_value=times))
+    with monkeypatch.context() as ctx:
+        ctx.setattr(profile.os, "replace", Mock(side_effect=OSError))
+        with pytest.raises(OSError):
+            profile.main([])
+        assert cache.read_text() == "old"
+        assert list(cache.parent.iterdir()) == [cache]
+    profile.main([])
+    result = json.loads(cache.read_text())
+    assert result["measurement"]["target_ms"] == 25
+    assert result["measurement"]["samples"] == 9
+    assert result["host_parallel_threshold_bytes"] == 0
+
+
+@pytest.mark.parametrize("args", [["--samples", "8"], ["--show", "--clear"], ["--target-ms", "0"]])
+def test_invalid_options(args):
+    with pytest.raises(SystemExit, match="2"):
+        profile.main(args)

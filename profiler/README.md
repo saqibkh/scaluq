@@ -1,138 +1,120 @@
-# Calibrate execution on your machine
+# Tune host parallelism
 
-Run the installed package with the same CPU affinity, thread count and device you
-will use for simulation. Keep the machine idle. Set OpenMP options before Python
-starts, since importing Scaluq initializes Kokkos.
+For small state vectors, starting OpenMP work can cost more than running the
+loop on the calling thread. Scaluq uses a 64 KiB crossover by default. To
+measure one for your machine, use the same thread count and affinity as your
+simulation and keep other CPU activity low.
 
 ```sh
 export OMP_NUM_THREADS=8 OMP_PROC_BIND=close OMP_PLACES=cores OMP_DYNAMIC=false
-python -m scaluq.profile --precision f64 --min-nqubits 4 --max-nqubits 20
+python -m scaluq.profile
+python -m scaluq.profile --show
 ```
 
-The command replaces the cache file atomically. The default is
-`$XDG_CACHE_HOME/scaluq/profile.json` or `~/.cache/scaluq/profile.json` on Unix
-and `%LOCALAPPDATA%\scaluq\profile.json` on Windows. Use `--output PATH`
-to keep different configurations. For multiple workloads in one profile, pass
-`--kind StateVector StateVectorBatched DensityMatrix --batch-size 8` and one or
-more compiled precisions after `--precision`. The default is a single StateVector
-at the package's default precision. `--max-state-mib 128` limits **each** candidate.
-Allow room for up to four resident states, padding, scratch and runtime buffers.
-Use `--plot timing.png` with matplotlib installed to plot the medians. Measurement
-and runtime selection need only Scaluq and the Python standard library.
+Calibration measures host gate updates and atomically replaces the cache
+file. The next Scaluq process picks it up automatically. `--show` prints the
+backend, effective host thread count, profile source and path, active threshold
+and its source, and cache path. `--clear` removes only that environment's cache
+file and succeeds if it is already absent. Both commands skip calibration.
 
-## Use a profile
+## Profile discovery
 
-Scaluq reads `SCALUQ_PROFILE` at initialization, or checks the cache when that
-variable is unset. A missing cache is normal. If a discovered file cannot be used,
-Scaluq prints one diagnostic and keeps the defaults. Profiles must match the
-schema, backend, effective Kokkos host thread count and Scaluq build version.
+Scaluq discovers a profile once during `initialize()`, which Python calls on import.
 
-### C++
+1. Set `SCALUQ_PROFILE=none` (lowercase) to skip discovery, or set
+   `SCALUQ_PROFILE` to a file path to select that file.
+2. With the variable unset, Scaluq looks under `${XDG_CACHE_HOME:-$HOME/.cache}`
+   on Unix or `%LOCALAPPDATA%` on Windows. The relative path is
+   `scaluq/profiles/v1/<SCALUQ_VERSION>/<backend>-omp<threads>.json`.
+3. An absent cache silently selects 65536 bytes. An unreadable or incompatible
+   selected file, including a missing environment-specified file, produces one
+   warning and selects the same default.
+
+`SCALUQ_HOST_PARALLEL_THRESHOLD` accepts an unsigned decimal byte count. It
+overrides the threshold at initialization (even with discovery disabled) and on
+each explicit load. Invalid values raise `std::invalid_argument` in C++ or
+`ValueError` on explicit Python loads. At Python startup the import fails with
+the diagnostic. A manual setter takes effect immediately. A reset always
+restores 65536 bytes and clears the active path.
+Repeated initialization preserves the settings. Finalization resets them.
+
+## Inspect or replace a profile
+
+Use `python -m scaluq.profile --output tuning.json` to save a separate profile.
+The C++ and Python interfaces apply the same process-wide settings.
+
+```python
+import scaluq as sq
+
+sq.load_profile("tuning.json")
+print(sq.get_profile_info())
+sq.set_host_parallel_threshold_bytes(0)
+print(sq.get_host_parallel_threshold_bytes())
+sq.reset_profile()
+```
 
 ```cpp
+#include <iostream>
 #include <scaluq/all.hpp>
-#include <type_traits>
 
 int main() {
-    using namespace scaluq;
-    initialize();  // Or initialize("profile.json") for a specific file.
-    with_auto_state<Precision::F64>(14, [](auto& state) {
-        using State = std::remove_cvref_t<decltype(state)>;
-        ComplexMatrix x(2, 2);
-        x << 0, 1, 1, 0;
-        auto x_gate = gate::DenseMatrix<State::prec, State::space>({0}, x);
-        x_gate->update_quantum_state(state);
-    });
-    finalize();
+    scaluq::initialize();
+    scaluq::load_profile("tuning.json");
+    const auto info = scaluq::get_profile_info();
+    std::cout << info.host_parallel_threshold_bytes << " bytes from "
+              << info.threshold_source << '\n';
+    scaluq::reset_profile();
+    scaluq::finalize();
 }
 ```
 
-Use `with_auto_state_batched<Prec>(batch_size, n_qubits, fn)` or
-`with_auto_density_matrix<Prec>(n_qubits, fn)` for the other state types.
-Each helper constructs a state in the selected space and destroys it when the
-callback returns. Return a value with the same type for every space or return
-`void`. The callback receives a reference, so strip the reference to access the
-state type's compile-time constants.
+`get_profile_info()` returns a read-only C++ `ProfileInfo` snapshot or a Python
+dictionary. `source` is `default`, `cache`, `env`, `explicit` or `disabled`. `path`
+is empty without an active file. `default_backend` and `omp_threads` identify
+the runtime. `host_parallel_threshold_bytes` is the effective value and
+`threshold_source` is `default`, `profile`, `env` or `manual`.
 
-### Python
+A profile requires integer `schema_version` 1, matching `environment.default_backend`
+and `environment.omp_threads`, and an unsigned 64-bit `host_parallel_threshold_bytes`.
+The CLI also records measurement settings and raw timings. Explicit loading
+raises `std::runtime_error` / `RuntimeError` for unreadable files and
+`std::invalid_argument` / `ValueError` for invalid data. A failed load preserves
+the previous settings.
 
-```python
-import scaluq as sq  # Initializes Scaluq and discovers the profile.
+## What is measured
 
-state = sq.StateVector(14, space="auto")
-partner = sq.StateVector(14, precision=state.prec, space=state.space)
-random_state = sq.StateVector.Haar_random_state(14, seed=7, space="auto")
-```
+* The default workload uses a StateVector at the package's default precision,
+  from 4 to 20 qubits. Use `--kind StateVector StateVectorBatched --batch-size 8`
+  and `--precision` with one or more available precisions to pool workloads.
+  Adjust `--min-nqubits`, `--max-nqubits` and `--max-state-mib` (128 by default)
+  to limit logical state size. Allow extra memory for padding and scratch.
+* The circuit applies RX, RZ and Ecr around a ring. Both candidates update the
+  same resident host state. `host_fallback` forces the calling-thread loop and
+  `host` requests OpenMP. Each sample includes Python dispatch and a final fence.
+  Setup, warmup, pilots and the initial fence are outside the timed region.
+* `--cache-mode warm` repeats circuits per sample. In `cold` mode the profiler
+  scans a buffer before each separately timed and synchronized circuit. Choose
+  `--scratch-mib` larger than the last-level cache. Eviction is best effort.
+* Pilots adapt each candidate's iteration count to `--target-ms 25`, capped at
+  100,000 iterations and five times the target in estimated wall time including
+  eviction. A single circuit may exceed that budget. `--samples 9` alternates
+  the starting candidate each round. Choose an odd count of at least seven.
+* Timings include samples in ns per circuit, median, inclusive quartiles and
+  relative IQR. Use `--plot timing.png` with matplotlib to plot the medians.
+  The fit pools median time ratios at identical byte counts, then minimizes
+  summed log time with a 5% penalty on OpenMP. If OpenMP wins throughout, the
+  threshold is zero. If it never wins, the threshold is one byte above the
+  largest measured size.
 
-Use `sq.initialize("profile.json")` after import to select a specific profile.
-Explicit paths raise `RuntimeError` for unreadable files and `ValueError` for
-malformed or incompatible profiles. The corresponding C++ exceptions are
-`std::runtime_error` and `std::invalid_argument`. A failed replacement leaves
-the previous settings in effect. Apply profiles before starting concurrent work.
-Finalization clears the profile and restores the initial threshold.
+## Kernel coverage
 
-Automatic placement applies at construction, including batched states, density
-matrices and uninitialized states. Omitted spaces and missing rules select
-`default`. On CPU builds `host` aliases `default`. Use `precision=state.prec`
-and `space=state.space` for matching dense and sparse matrix gates.
+Eligible host loops run on the calling thread strictly below the threshold.
+At or above it, OpenMP workers get contiguous ranges. Zero always requests
+OpenMP. The comparison counts active state bytes once, excluding inactive
+controls. A complex amplitude uses 16 bytes for F64, 8 for F32 and 4 for F16
+or BF16. Batches multiply the count by batch size.
 
-## Interpret the results
-
-* The circuit applies RX, RZ and an Ecr to the next qubit around a ring. It times
-  resident circuit updates including Python dispatch and the final fence. Creation,
-  transfers for initial placement, warmup, pilots and the initial fence are outside
-  samples. Use representative ranges and remeasure for different hardware or workloads.
-* Warm mode runs repeated circuits per sample. Cold mode scans a separate nonzero
-  byte buffer for an absent byte before **each** timed circuit. Set `--scratch-mib`
-  above the host last-level cache size, preferably several times larger. This is
-  best-effort eviction. Private caches on other cores and GPU caches may stay warm.
-  Cold samples sum individual synchronized intervals and include more timing overhead.
-* Pilots adapt iterations separately for each size and candidate toward 25 ms.
-  The iteration cap is 100,000 and predicted sample wall time including eviction
-  is limited to five times the target. A single large circuit may exceed that
-  budget. Inspect `niter` and relative IQR for short or noisy measurements.
-* Nine samples rotate the starting space each round. Each timing stores ns per
-  circuit for each sample, median, inclusive quartiles and relative IQR. Each fit
-  chooses one crossover minimizing summed log time with a 5% cost on the challenger.
-  This favors staying on the incumbent around ties. The last placement rule extends
-  above the measured range. Check device capacity before extrapolating.
-
-Schema version 1 stores `environment`, `thresholds`, optional
-`host_parallel_threshold_bytes`, and separate `measurement` and `timings` fields.
-For example, a rule list at `thresholds.StateVector.f64` can be
-`[{"min_bytes": 0, "space": "host"}, {"min_bytes": 1048576, "space": "default"}]`.
-Rules start at zero and increase in both byte count and order
-(`host_serial`, `host`, `default`). State size is the number of logical complex
-entries times 16, 8, 4 or 4 bytes for F64, F32, F16 or BF16. Batches multiply
-the entry count by batch size and density matrices square the vector dimension.
-
-## Host dispatch and kernel coverage
-
-`get_host_parallel_threshold_bytes()` and `set_host_parallel_threshold_bytes(bytes)`
-are available in C++ and Python. The initial 64 KiB is a provisional default.
-`SCALUQ_HOST_PARALLEL_THRESHOLD` in unsigned decimal bytes overrides profile settings.
-A direct setter takes effect immediately. Zero requests OpenMP for every eligible
-range. The profiler forces OpenMP and the serial fallback on separate `host` states,
-measures `host_serial` as a reference, and restores the old setting. It pools median
-fallback-to-OpenMP ratios by footprint across vector workloads. If OpenMP never
-wins, the threshold is one byte above the largest measurement. GPU builds compare
-the selected CPU path with the device for each kind and precision.
-
-The flat range helper covers packetized 1×1 and fixed 2×2 through 8×8 matrix updates,
-swap and permutation on vectors and batches. Each operation counts active bytes
-once, including all packets per block and excluding inactive controls. Below the
-threshold a direct loop bypasses OpenMP. Above it each worker gets a contiguous
-range. Both paths call the same loop body once per range. HostSerial and device
-builds retain their native flat policies.
-
-For further migrations, pass the number of independent items and the bytes covered
-by each item. The packet operations in #512 already supply both. To integrate the
-bounded contiguous runs in #513, specialize the host range body to advance from
-its first packet to its end in runs of at most 16 packets. Stop at each skipped-bit
-or batch-row boundary and at the worker end. A run of one uses the same packet
-operation. Keep the threshold in bytes before grouping so tiling cannot change it.
-Keep multidimensional policies with layout-specific traversal, team kernels with
-scratch or barriers, scans and reductions on their current policies until equivalent
-scheduling and accumulation semantics are tested. Density matrix block kernels
-participate in placement only. The legacy analyzer and plotting modules here read
-archived benchmark data with an older format.
+This applies to flat packetized 1x1 and fixed 2x2 through 8x8 matrix updates,
+swap and permutation on vectors and batches. Density matrix kernels, HostSerial
+and device execution keep their existing policies. State construction and
+execution space remain under caller control.

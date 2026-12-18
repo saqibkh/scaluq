@@ -1,4 +1,9 @@
 from .scaluq_core import *
+try:
+    from . import gate
+except AttributeError:
+    gate = None
+
 import inspect
 from abc import ABCMeta as _ABCMeta
 
@@ -22,8 +27,6 @@ _mod_id_to_key = {id(mod): key for key, mod in _modules.items()}
 def _get_module(precision, space):
     if precision is None:
         precision = _DEFAULT_PRECISION
-    if space == "host" and scaluq_core.get_default_execution_space() == "host":
-        space = "default"
     try:
         return _modules[(space, precision)]
     except KeyError:
@@ -31,38 +34,23 @@ def _get_module(precision, space):
             raise ValueError(f"Execution space {space} is not supported.")
         raise ValueError(f"Precision {precision} is not available.")
 
-# Gate factories use the same precision and execution-space aliases as states.
-try:
-    from . import gate
-except AttributeError:
-    gate = None
-
 def _key_for_object(obj):
     mod = inspect.getmodule(obj)
     return _mod_id_to_key.get(id(mod)) if mod is not None else None
 
-def _state_type(kind, precision, space, n_qubits, batch_size=1):
-    if precision is None:
-        precision = _DEFAULT_PRECISION
-    if space == "auto":
-        space = scaluq_core._recommend_execution_space(kind, precision, n_qubits, batch_size)
-    return getattr(_get_module(precision, space), kind)
-
 class StateVector(metaclass=_ABCMeta):
     UNMEASURED = _get_module(_DEFAULT_PRECISION, 'default').StateVector.UNMEASURED
 
-    def __new__(cls, n_qubits, precision=_DEFAULT_PRECISION, space="default"):
-        return _state_type("StateVector", precision, space, n_qubits)(n_qubits)
+    def __new__(cls, n_qubits, precision=_DEFAULT_PRECISION, space='default'):
+        return _get_module(precision, space).StateVector(n_qubits)
 
     @staticmethod
-    def Haar_random_state(n_qubits, seed=None, precision=_DEFAULT_PRECISION, space="default"):
-        state_type = _state_type("StateVector", precision, space, n_qubits)
-        return state_type.Haar_random_state(n_qubits, seed)
+    def Haar_random_state(n_qubits, seed=None, precision=_DEFAULT_PRECISION, space='default'):
+        return _get_module(precision, space).StateVector.Haar_random_state(n_qubits, seed)
 
     @staticmethod
-    def uninitialized_state(n_qubits, precision=_DEFAULT_PRECISION, space="default"):
-        state_type = _state_type("StateVector", precision, space, n_qubits)
-        return state_type.uninitialized_state(n_qubits)
+    def uninitialized_state(n_qubits, precision=_DEFAULT_PRECISION, space='default'):
+        return _get_module(precision, space).StateVector.uninitialized_state(n_qubits)
     
     @staticmethod
     def inner_product(state1, state2):
@@ -74,19 +62,16 @@ class StateVector(metaclass=_ABCMeta):
         return _modules[key].StateVector.inner_product(state1, state2)
 
 class StateVectorBatched(metaclass=_ABCMeta):
-    def __new__(cls, batch_size, n_qubits, precision=_DEFAULT_PRECISION, space="default"):
-        state_type = _state_type("StateVectorBatched", precision, space, n_qubits, batch_size)
-        return state_type(batch_size, n_qubits)
+    def __new__(cls, batch_size, n_qubits, precision=_DEFAULT_PRECISION, space='default'):
+        return _get_module(precision, space).StateVectorBatched(batch_size, n_qubits)
 
     @staticmethod
-    def Haar_random_state(batch_size, n_qubits, set_same_state, seed=None, precision=_DEFAULT_PRECISION, space="default"):
-        state_type = _state_type("StateVectorBatched", precision, space, n_qubits, batch_size)
-        return state_type.Haar_random_state(batch_size, n_qubits, set_same_state, seed)
+    def Haar_random_state(batch_size, n_qubits, set_same_state, seed=None, precision=_DEFAULT_PRECISION, space='default'):
+        return _get_module(precision, space).StateVectorBatched.Haar_random_state(batch_size, n_qubits, set_same_state, seed)
 
     @staticmethod
-    def uninitialized_state(batch_size, n_qubits, precision=_DEFAULT_PRECISION, space="default"):
-        state_type = _state_type("StateVectorBatched", precision, space, n_qubits, batch_size)
-        return state_type.uninitialized_state(batch_size, n_qubits)
+    def uninitialized_state(batch_size, n_qubits, precision=_DEFAULT_PRECISION, space='default'):
+        return _get_module(precision, space).StateVectorBatched.uninitialized_state(batch_size, n_qubits)
 
     @staticmethod
     def inner_product(bra, ket):
@@ -100,18 +85,16 @@ class StateVectorBatched(metaclass=_ABCMeta):
 class DensityMatrix(metaclass=_ABCMeta):
     UNMEASURED = _get_module(_DEFAULT_PRECISION, 'default').DensityMatrix.UNMEASURED
 
-    def __new__(cls, n_qubits, precision=_DEFAULT_PRECISION, space="default"):
-        return _state_type("DensityMatrix", precision, space, n_qubits)(n_qubits)
+    def __new__(cls, n_qubits, precision=_DEFAULT_PRECISION, space='default'):
+        return _get_module(precision, space).DensityMatrix(n_qubits)
 
     @staticmethod
-    def Haar_random_state(n_qubits, seed=None, precision=_DEFAULT_PRECISION, space="default"):
-        state_type = _state_type("DensityMatrix", precision, space, n_qubits)
-        return state_type.Haar_random_state(n_qubits, seed)
+    def Haar_random_state(n_qubits, seed=None, precision=_DEFAULT_PRECISION, space='default'):
+        return _get_module(precision, space).DensityMatrix.Haar_random_state(n_qubits, seed)
 
     @staticmethod
-    def uninitialized_state(n_qubits, precision=_DEFAULT_PRECISION, space="default"):
-        state_type = _state_type("DensityMatrix", precision, space, n_qubits)
-        return state_type.uninitialized_state(n_qubits)
+    def uninitialized_state(n_qubits, precision=_DEFAULT_PRECISION, space='default'):
+        return _get_module(precision, space).DensityMatrix.uninitialized_state(n_qubits)
 
 def Gate(gate):
     key = _key_for_object(gate)

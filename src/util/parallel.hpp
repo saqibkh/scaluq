@@ -9,7 +9,9 @@ namespace scaluq::internal {
 // at a contiguous range, so even a large packet operation has just one inline site.
 template <class Op>
 [[gnu::noinline]] void host_range(std::uint64_t begin, std::uint64_t end, const Op& op) {
-    for (auto i = begin; i < end; ++i) op(i);
+    // A private copy lets GCC hoist invariant captures past stores in the loop.
+    const Op local = op;
+    for (auto i = begin; i < end; ++i) local(i);
 }
 #endif
 

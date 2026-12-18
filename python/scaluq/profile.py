@@ -1,4 +1,4 @@
-"""Calibrate state placement and OpenMP dispatch with python -m scaluq.profile."""
+"""Calibrate host OpenMP dispatch with python -m scaluq.profile."""
 
 import argparse
 import json
@@ -11,9 +11,10 @@ from time import perf_counter_ns
 
 import scaluq as sq
 
-from .scaluq_core import _profile_cache_path, _profile_environment, _state_bytes
+from .scaluq_core import _profile_cache_path
 
-_KINDS = ("StateVector", "StateVectorBatched", "DensityMatrix")
+_KINDS = ("StateVector", "StateVectorBatched")
+_COMPLEX_BYTES = {"f64": 16, "f32": 8, "f16": 4, "bf16": 4}
 
 
 def _crossover(points):
@@ -82,15 +83,15 @@ def _calibrate(measure, target_ns, max_iters=100_000):
         niter = min(cap, niter * 16, math.ceil(niter * target_ns * 1.1 / elapsed))
 
 
-def _measure(candidates, samples, target_ns, scratch):
+def _measure(run, samples, target_ns, scratch):
     def measure(name, count):
         # Override outside the timed region, including during warmup and pilots.
         sq.set_host_parallel_threshold_bytes(2**64 - 1 if name == "host_fallback" else 0)
-        return _sample(candidates[name], count, scratch)
+        return _sample(run, count, scratch)
 
     previous = sq.get_host_parallel_threshold_bytes()
     try:
-        names = list(candidates)
+        names = ("host_fallback", "host")
         for name in names:
             measure(name, 1)
         counts = {name: _calibrate(lambda n: measure(name, n), target_ns) for name in names}
@@ -112,18 +113,15 @@ def _benchmark(kind, precision, n, args, scratch):
         circuit.add_gate(sq.gate.RZ(i, 0.21, precision=precision))
         circuit.add_gate(sq.gate.Ecr(i, (i + 1) % n, precision=precision))
 
-    def candidate(space):
-        shape = (args.batch_size, n) if kind == "StateVectorBatched" else (n,)
-        state = getattr(sq, kind)(*shape, precision=precision, space=space)
-        params = {}
-        return lambda: circuit.update_quantum_state(state, params, 0)
+    space = "default" if sq.get_default_execution_space() == "host" else "host"
+    shape = (args.batch_size, n) if kind == "StateVectorBatched" else (n,)
+    state = getattr(sq, kind)(*shape, precision=precision, space=space)
+    params = {}
 
-    candidates = {"host": candidate("host"), "host_serial": candidate("host_serial")}
-    if kind != "DensityMatrix":
-        candidates["host_fallback"] = candidate("host")
-    if sq.get_default_execution_space() != "host":
-        candidates["default"] = candidate("default")
-    return _measure(candidates, args.samples, args.target_ms * 1_000_000, scratch)
+    def run():
+        circuit.update_quantum_state(state, params, 0)
+
+    return _measure(run, args.samples, args.target_ms * 1_000_000, scratch)
 
 
 def _fit(timings):
@@ -132,32 +130,9 @@ def _fit(timings):
     ratios = {}
     for row in timings:
         times = row["times"]
-        if "host_fallback" in times:
-            ratio = times["host_fallback"]["median_ns"] / times["host"]["median_ns"]
-            ratios.setdefault(row["bytes"], []).append(ratio)
-    host = _crossover([(size, statistics.median(rs), 1) for size, rs in ratios.items()])
-    groups = {}
-    for row in timings:
-        points = groups.setdefault((row["kind"], row["precision"]), [])
-        times = row["times"]
-        if "default" in times:
-            size = row["bytes"]
-            cpu = "host_fallback" if "host_fallback" in times and size < host else "host"
-            points.append((size, times[cpu]["median_ns"], times["default"]["median_ns"]))
-    rules = {}
-    for (kind, precision), points in groups.items():
-        steps = [{"min_bytes": 0, "space": "host"}]
-        if points:
-            split = _crossover(points)
-            if split == 0:
-                steps[0]["space"] = "default"
-            elif split <= max(size for size, *_ in points):
-                steps.append({"min_bytes": split, "space": "default"})
-        rules.setdefault(kind, {})[precision] = steps
-    result = {"thresholds": rules}
-    if ratios:
-        result["host_parallel_threshold_bytes"] = host
-    return result
+        ratio = times["host_fallback"]["median_ns"] / times["host"]["median_ns"]
+        ratios.setdefault(row["bytes"], []).append(ratio)
+    return _crossover([(size, statistics.median(rs), 1) for size, rs in ratios.items()])
 
 
 def _plot(timings, path):
@@ -179,6 +154,9 @@ def _plot(timings, path):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
+    actions = parser.add_mutually_exclusive_group()
+    actions.add_argument("--show", action="store_true", help="Show the active profile and exit")
+    actions.add_argument("--clear", action="store_true", help="Remove the current cache and exit")
     parser.add_argument(
         "--precision",
         nargs="+",
@@ -204,11 +182,29 @@ def main(argv=None):
     )
     parser.add_argument("--samples", type=int, default=9)
     parser.add_argument("--target-ms", type=int, default=25)
-    parser.add_argument("--output", type=Path, default=_profile_cache_path())
+    parser.add_argument("--output", type=Path, help="Write here instead of the cache")
     parser.add_argument("--plot", type=Path, help="Optional plot filename (requires matplotlib)")
     args = parser.parse_args(argv)
-    if args.output == Path():
-        parser.error("No cache directory available, specify --output PATH")
+    cache = _profile_cache_path()
+    info = sq.get_profile_info()
+    if args.show:
+        print(f"Default backend: {info['default_backend']}")
+        print(f"Host threads: {info['omp_threads']}")
+        print(f"Profile source: {info['source']}")
+        print(f"Profile path: {info['path'] or '(none)'}")
+        print(f"Host parallel threshold: {info['host_parallel_threshold_bytes']} bytes")
+        print(f"Threshold source: {info['threshold_source']}")
+        print(f"Cache path: {cache if cache != Path() else '(unavailable)'}")
+        return
+    if args.clear:
+        if cache != Path():
+            cache.unlink(missing_ok=True)
+            print(f"Cleared cache: {cache}")
+        return
+    if args.output is None:
+        if cache == Path():
+            parser.error("No cache directory available, specify --output PATH")
+        args.output = cache
     if not 2 <= args.min_nqubits <= args.max_nqubits < 64:
         parser.error("Require 2 <= min-nqubits <= max-nqubits < 64")
     if args.samples < 7 or args.samples % 2 == 0:
@@ -222,11 +218,8 @@ def main(argv=None):
         batch = args.batch_size if kind == "StateVectorBatched" else 1
         for precision in dict.fromkeys(args.precision):
             for n in range(args.min_nqubits, args.max_nqubits + 1):
-                try:
-                    size = _state_bytes(kind, precision, n, batch)
-                except OverflowError:
-                    break
-                if size > args.max_state_mib << 20:
+                size = batch * (1 << n) * _COMPLEX_BYTES[precision]
+                if size >= 2**64 or size > args.max_state_mib << 20:
                     print(f"Skipping {kind} {precision} from {n} qubits (state size limit)")
                     break
                 print(f"Measuring {kind} {precision} at {n} qubits", flush=True)
@@ -236,22 +229,28 @@ def main(argv=None):
                 )
     if not timings:
         parser.error("No states fit the size limit")
-    settings = {k: v for k, v in vars(args).items() if k not in ("output", "plot")}
+    settings = {
+        k: v for k, v in vars(args).items() if k not in ("output", "plot", "show", "clear")
+    }
     settings["circuit"] = "RX(0.37), RZ(0.21), Ecr to next qubit in ring"
     profile = dict(
         schema_version=1,
-        environment=_profile_environment(),
-        **_fit(timings),
+        environment={key: info[key] for key in ("default_backend", "omp_threads")},
+        host_parallel_threshold_bytes=_fit(timings),
         measurement=settings,
         timings=timings,
     )
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    with NamedTemporaryFile(
+    out = NamedTemporaryFile(
         "w", dir=args.output.parent, delete=False, encoding="utf-8", newline="\n"
-    ) as out:
-        json.dump(profile, out, indent=2)
-        out.write("\n")
-    os.replace(out.name, args.output)
+    )
+    try:
+        with out:
+            json.dump(profile, out, indent=2)
+            out.write("\n")
+        os.replace(out.name, args.output)
+    finally:
+        Path(out.name).unlink(missing_ok=True)
     print(f"Saved {args.output}")
     if args.plot:
         _plot(timings, args.plot)

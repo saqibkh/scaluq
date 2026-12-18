@@ -2,17 +2,32 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <string>
 
 namespace scaluq {
-// Discover SCALUQ_PROFILE or the user cache on first initialization.
+// Discover a profile once, before concurrent work. SCALUQ_PROFILE=none skips discovery.
 void initialize();
-// Activate a validated profile, also when Kokkos is already running.
-// Initialize before starting concurrent work. Existing states keep their space.
-void initialize(const std::filesystem::path& profile_path);
 void finalize();
 bool is_initialized();
 bool is_finalized();
 void synchronize();
+
+// A snapshot of the process-wide host dispatch settings.
+struct ProfileInfo {
+    const std::string source;
+    const std::string path;
+    const std::string default_backend;
+    const std::uint64_t omp_threads;
+    const std::uint64_t host_parallel_threshold_bytes;
+    const std::string threshold_source;
+};
+
+// After initialization, load a compatible profile atomically. The environment
+// threshold takes precedence on each load. Failure leaves the settings intact.
+void load_profile(const std::filesystem::path& path);
+// Restore 64 KiB, ignoring environment variables until the next load.
+void reset_profile();
+ProfileInfo get_profile_info();
 
 // Flat Host kernels run serially below this many active state bytes. Zero forces OpenMP.
 std::uint64_t get_host_parallel_threshold_bytes();
@@ -31,12 +46,27 @@ void bind_kokkos_hpp(nb::module_& m) {
              nb::arg("bytes"),
              "Run flat host gate kernels serially below this byte count. Zero forces OpenMP.");
     m.def("initialize",
-          nb::overload_cast<>(&initialize),
-          "Initialize Scaluq and discover a profile. Called automatically on import.")
-        .def("initialize",
-             nb::overload_cast<const std::filesystem::path&>(&initialize),
-             nb::arg("profile_path"),
-             "Activate a profile for this session. Invalid profiles raise ValueError.")
+          &initialize,
+          "Initialize Scaluq and discover a profile once. Called automatically on import.")
+        .def("load_profile",
+             &load_profile,
+             nb::arg("path"),
+             "Load a host profile. SCALUQ_HOST_PARALLEL_THRESHOLD overrides the file.")
+        .def("reset_profile", &reset_profile, "Restore the built-in 65536-byte threshold.")
+        .def(
+            "get_profile_info",
+            [] {
+                const auto info = get_profile_info();
+                nb::dict result;
+                result["source"] = info.source;
+                result["path"] = info.path;
+                result["default_backend"] = info.default_backend;
+                result["omp_threads"] = info.omp_threads;
+                result["host_parallel_threshold_bytes"] = info.host_parallel_threshold_bytes;
+                result["threshold_source"] = info.threshold_source;
+                return result;
+            },
+            "Return a snapshot of the active profile and effective host threshold.")
         .def(
             "finalize",
             &finalize,
