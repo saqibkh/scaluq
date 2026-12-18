@@ -116,8 +116,8 @@ TYPED_TEST(GeneralDenseMatrixTest, BatchedCancellationAcrossLaneLayouts) {
     constexpr auto S = TestFixture::Space;
     using State = StateVectorBatched<P, S>;
     constexpr std::uint64_t lanes = [] {
-        if constexpr (internal::supports_gate_simd<State>)
-            return internal::SimdComplex<P>::complex_lanes;
+        if constexpr (scaluq::internal::supports_gate_simd<State>)
+            return scaluq::internal::SimdComplex<P>::complex_lanes;
         else
             return 1;
     }();
